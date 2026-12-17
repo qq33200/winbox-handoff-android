@@ -1,0 +1,19 @@
+{
+  "file": "WinBox-1.4.6-23-arm64.apk",
+  "sha256": "6db645369d0d2bcec774c7df42c83758d226ae42a6eb19641e7df7d458a96793",
+  "sizeBytes": 79086539,
+  "package": "com.winbox.app",
+  "versionName": "1.4.6",
+  "versionCode": 23,
+  "abi": "arm64-v8a",
+  "certificateSha256": "38ba1893d9d354f50a48c2108ca700bfbe5fc251ca0dba126edcf5546a6e915a",
+  "signatureV2": true,
+  "zipAlignment16K": true,
+  "zipCrcPassed": true,
+  "debuggable": false,
+  "nativeLibraryCount": 22,
+  "assetFiles": 90,
+  "requestedPermissionsUnchanged": true,
+  "sourceSnapshotFiles": 644,
+  "note": "完整 nativeLibraries 与 requestedPermissions 列表见本地交付目录 outputs/WinBox-1.4.6-23-verification.json"
+}
