@@ -1,0 +1,160 @@
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -4,3 +4,3 @@
+ publish_to: 'none'
+-version: 1.4.9+34
++version: 1.4.9+35
+ 
+--- a/lib/core/app_version.dart
++++ b/lib/core/app_version.dart
+@@ -6,3 +6,3 @@
+ /// 构建号不参与更新版本大小比较。
+-const int kAppBuildNumber = 34;
++const int kAppBuildNumber = 35;
+ 
+--- a/android/app/src/main/python/winbox_tg.py
++++ b/android/app/src/main/python/winbox_tg.py
+@@ -123,2 +123,33 @@
+     return obj, media, int(getattr(media, 'size', 0) or 0), mime, name
++
++
++async def _selected_dialogs():
++    import hashlib
++    from winbox_tg_presets import SELECTION
++    wanted = set(SELECTION)
++    found = {}
++    async for dialog in client.iter_dialogs():
++        obj = getattr(dialog, 'entity', None)
++        if not isinstance(obj, (types.Channel, types.Chat)) or getattr(obj, 'left', False):
++            continue
++        key = hashlib.sha256(('winbox/channel/' + str(obj.id)).encode()).hexdigest()
++        if key not in wanted:
++            continue
++        # Preserve the existing positive channel IDs. Basic groups use marked IDs.
++        peer = str(obj.id if isinstance(obj, types.Channel) else dialog.id)
++        username = str(getattr(obj, 'username', '') or '')
++        found[key] = {'peer': peer, 'title': str(dialog.name or username or peer),
++                      'username': username, 'added_at': time.time(),
++                      'url': 'https://t.me/' + username if username else ''}
++        _entity_cache[peer] = obj
++        if len(found) == len(wanted):
++            break
++    return [found[k] for k in SELECTION if k in found]
++
++
++def selected_dialogs():
++    with _lock:
++        if not ensure():
++            raise RuntimeError('请先登录 Telegram。')
++        return account_dir(), run(_selected_dialogs(), timeout=40)
+ 
+--- a/assets/python_sources/TG频道.py
++++ b/assets/python_sources/TG频道.py
+@@ -592,2 +592,4 @@
+         self._opener = None
++        if _ANDROID:
++            self._seed_public()
+         self._refresh_sources()
+@@ -595,2 +597,64 @@
+             _mt_start_warmup()
++
++    def _seed_public(self):
++        from winbox_tg_presets import PUBLIC
++        with self._state_write_lock():
++            state = self._read_state()
++            if state.get('desktop_public_v1'):
++                return
++            seen = {s['username'].lower() for s in self._configured + self._normalize_sources(state['channels'])}
++            for name in PUBLIC:
++                if name.lower() not in seen:
++                    state['channels'].append({'url': TG_BASE + '/' + name})
++                    seen.add(name.lower())
++            state['desktop_public_v1'] = True
++            self._atomic_json(self._state_path, state)
++
++    def _restore_selection(self, first_login=False):
++        import winbox_tg
++        from winbox_tg_presets import SELECTION
++        self._refresh_sources()
++        if not self.mt_direct:
++            raise ValueError('请先登录 Telegram。')
++        path = self._account_path
++        if first_login and os.path.exists(path):
++            return {'skipped': True}
++        expected = os.path.dirname(path)
++        folder, candidates = winbox_tg.selected_dialogs()
++        with self._state_write_lock():
++            if folder != expected or self._account_path != path or winbox_tg.account_dir() != expected:
++                raise ValueError('账号已切换，请重新操作。')
++            if os.path.exists(path):
++                with open(path, encoding='utf-8-sig') as fh:
++                    state = json.load(fh)
++                if isinstance(state, list):
++                    state = {'channels': state}
++                if not isinstance(state, dict) or not isinstance(state.get('channels'), list):
++                    raise ValueError('账号频道记录异常，未覆盖。')
++                if first_login:
++                    return {'skipped': True}
++            else:
++                state = {'channels': []}
++            rows = state['channels']
++            ids = {_s(r.get('peer')) for r in rows}
++            names = {_s(r.get('username')).lower() for r in rows} - {''}
++            added = 0
++            for row in candidates:
++                peer = row['peer']
++                alias = '-100' + peer if peer.isdigit() else peer
++                name = row['username'].lower()
++                if peer in ids or alias in ids or (name and name in names):
++                    continue
++                rows.append(row)
++                ids.add(peer)
++                if name:
++                    names.add(name)
++                added += 1
++            if added:
++                state['updated_at'] = time.time()
++                self._atomic_json(path, state)
++        self._refresh_sources()
++        if added:
++            _mt_start_warmup(force=True)
++        return {'total': len(SELECTION), 'matched': len(candidates), 'added': added}
+ 
+@@ -2395,3 +2459,6 @@
+ <button data-auth="verify">登录</button> <button class="remove" data-auth="logout">退出账号</button>
+-<div id="tgStatus" role="status"></div></details>
++<div id="tgStatus" role="status"></div>
++<p>公开频道已预置。首次登录后会从此账号已加入的频道和群组中匹配电脑端的选择，不会自动加入新群。</p>
++<button id="restoreDesktop" type="button">匹配电脑端账号频道</button>
++<div id="restoreStatus" role="status"></div></details>
+ <script>
+@@ -2399,2 +2466,14 @@
+ const labels={on:'已登录，请返回 WinBox 重新进入 TG 频道。', off:'账号已退出。',code:'请填写 Telegram 验证码并登录。',password:'需要两步验证密码，填写后再按登录。',invalid:'检查 API ID、API Hash 和国际手机号后重新发送。',retry:'验证码或密码有误，请重试。',wait:'操作过于频繁，请稍后重试。',offline:'连接或授权失败，请检查网络、代理和账号配置。'};
++async function restoreDesktop(first=false){
++ const b=el('restoreDesktop'),msg=el('restoreStatus');
++ if(b.disabled)return;
++ b.disabled=true;msg.textContent='正在匹配已加入的频道，请稍候…';
++ try{
++  const d=await api('restore-desktop',{first});
++  msg.textContent=d.skipped?'已保留本机账号频道。需要补充时请点上方匹配按钮。':`匹配 ${d.matched}/${d.total}，新增 ${d.added}。请返回 WinBox 重新进入频道。`;
++  await loadAccount();
++ }catch(e){msg.textContent='匹配未完成，请确认已登录、网络可用后重试。';}
++ finally{b.disabled=false;}
++}
++el('restoreDesktop').onclick=()=>restoreDesktop(false);
+ const controls=document.querySelectorAll('[data-auth]');
+@@ -2419,3 +2498,3 @@
+  for(const field of ['tgHash','tgPassword','tgCode'])el(field).value='';
+- try{const d=await api('android-auth',body);if(['code','on'].includes(d.state))el('tgUnlock').value='';el('tgStatus').textContent=labels[d.state]||'操作失败';await loadAccount();}
++ try{const d=await api('android-auth',body);if(['code','on'].includes(d.state))el('tgUnlock').value='';el('tgStatus').textContent=labels[d.state]||'操作失败';await loadAccount();if(d.state==='on')await restoreDesktop(true);}
+  catch(e){el('tgStatus').textContent='账号操作未完成，请重试。';}
+@@ -2605,2 +2684,9 @@
+                     self._send(200, {'ok': True, 'state': state})
++                elif route == 'restore-desktop' and _ANDROID:
++                    try:
++                        result = spider._restore_selection(data.get('first') is True)
++                    except Exception:
++                        self._send(400, {'ok': False, 'error': '请检查登录状态和网络后重试。'})
++                        return
++                    self._send(200, {'ok': True, **result})
+                 elif route == 'account-add':
